@@ -18,7 +18,6 @@ import { CategoryIcon, Icon } from "./ui-icon";
 import { useI18n } from "./locale-provider";
 import { classifyFreshness, resolveReviewDate } from "../lib/freshness";
 import { groupRegions } from "../lib/region-search";
-import { RegionalBundlePanel } from "./regional-bundle-panel";
 import {
   mergeBundlePrograms,
   searchBundlePrograms,
@@ -178,8 +177,8 @@ const [facets, setFacets] =
 
     return () => {
       window.clearTimeout(timer);
-      controller.abort("cleanup");
-      activeRequest.current?.abort("cleanup");
+      controller.abort();
+      activeRequest.current?.abort();
     };
   }, [filters, ready, retryTick]);
 
@@ -353,7 +352,6 @@ setFacets(page.facets);
           {(query || region || category || checksOnly) && <button className="text-button" type="button" onClick={() => change(defaults)}>{t("catalog.clear_filters")}</button>}
         </div>
       </div>
-      <RegionalBundlePanel />
       <div className="catalog-results">
         {bundleOnly && (
           <div className="checker-message" role="status">

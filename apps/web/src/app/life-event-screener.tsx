@@ -141,7 +141,7 @@ function SchemeCard({
       {programHasLiveChecker(item.program) ? (
         <Link
           className="button secondary"
-          href={programDetailHref(item.program.id, "/#screen")}
+          href={programDetailHref(item.program.id, "/screen/")}
           prefetch={false}
         >
           {openLabel} <Icon name="arrow" />
@@ -166,6 +166,7 @@ export function LifeEventScreener() {
   const resultsHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
+    let active = true;
     const controller = new AbortController();
     setLoading(true);
     setLoadError(false);
@@ -175,19 +176,21 @@ export function LifeEventScreener() {
       ensureWasmEngine(),
     ])
       .then(([loaded, ready]) => {
-        if (controller.signal.aborted) return;
+        if (!active) return;
         setPrograms(loaded);
         setEngineReady(ready);
         setLoading(false);
         if (!ready) setLoadError(true);
       })
       .catch(() => {
-        if (controller.signal.aborted) return;
+        if (!active) return;
         setLoadError(true);
         setLoading(false);
       });
 
-    return () => controller.abort("cleanup");
+    return () => {
+      active = false;
+    };
   }, [retryTick]);
 
   useEffect(() => {
@@ -406,7 +409,7 @@ export function LifeEventScreener() {
               {t("screener.results_heading")}
             </h3>
             <p className="result-count" role="status">
-              {screenedCount} {t("screener.programs_screened")}
+              {screenedCount} {screenedCount === 1 ? "program screened" : t("screener.programs_screened")}
             </p>
             {result.errors.length > 0 && (
               <p className="checker-message" role="alert">
@@ -416,6 +419,11 @@ export function LifeEventScreener() {
             {screenedCount === 0 ? (
               <div className="panel empty">
                 <h4>{t("screener.empty")}</h4>
+                <p className="muted">Browse all live official benefit guides right now, or publish rulepacks from the workspace to enable instant local screening here.</p>
+                <div className="actions">
+                  <Link className="button primary" href="/programs/">Browse all programs <Icon name="arrow" /></Link>
+                  <Link className="button secondary" href="/workspace/" prefetch={false}>Open workspace</Link>
+                </div>
               </div>
             ) : (
               <>

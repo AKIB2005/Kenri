@@ -27,7 +27,7 @@ export default function RootLayout({
   const showWorkspace = Boolean(workspaceKey);
 
   return (
-    <html lang={DEFAULT_LOCALE} dir={defaultDir} suppressHydrationWarning>
+    <html lang={DEFAULT_LOCALE} dir={defaultDir} data-scroll-behavior="smooth" suppressHydrationWarning>
       <head>
         <meta
           httpEquiv="Content-Security-Policy"

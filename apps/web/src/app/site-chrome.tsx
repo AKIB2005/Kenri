@@ -18,8 +18,9 @@ export function SiteHeader({ showWorkspace }: { showWorkspace: boolean }) {
             Kenri
           </Link>
           <nav aria-label={t("nav.main_label")}>
-            <Link href="/#screen">{t("nav.screen")}</Link>
-            <Link href="/#browse">{t("nav.programs")}</Link>
+            <Link href="/screen/">{t("nav.screen")}</Link>
+            <Link href="/programs/">{t("nav.programs")}</Link>
+            <Link href="/profile/">{t("nav.profile")}</Link>
             <Link href="/#updates">{t("nav.updates")}</Link>
           </nav>
           <div className="header-controls">
@@ -54,8 +55,9 @@ export function SiteFooter({ showWorkspace }: { showWorkspace: boolean }) {
           <p>{t("footer.tagline")}</p>
         </div>
         <nav aria-label={t("footer.nav_label")}>
-          <Link href="/#screen">{t("nav.screen")}</Link>
-          <Link href="/#browse">{t("nav.programs")}</Link>
+          <Link href="/screen/">{t("nav.screen")}</Link>
+          <Link href="/programs/">{t("nav.programs")}</Link>
+          <Link href="/profile/">{t("nav.profile")}</Link>
           <Link href="/#updates">{t("nav.updates")}</Link>
           {showWorkspace && (
             <Link href="/workspace/" prefetch={false}>{t("footer.member_workspace")}</Link>

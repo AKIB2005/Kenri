@@ -31,7 +31,7 @@ export function catalogReturnHref(filters: {
   if (filters.checksOnly) params.set("private", "1");
 
   const query = params.toString();
-  return `/${query ? `?${query}` : ""}#browse`;
+  return `/programs/${query ? `?${query}` : ""}`;
 }
 
 export interface LiveProgram {

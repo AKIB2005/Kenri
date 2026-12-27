@@ -217,6 +217,6 @@ test("program detail URL preserves the catalog return filters", async () => {
   assert.equal(detailUrl.searchParams.get("id"), "program-123");
   assert.equal(
     detailUrl.searchParams.get("returnTo"),
-    "/?q=scholarship&region=Karnataka&support=Education&private=1#browse",
+    "/programs/?q=scholarship&region=Karnataka&support=Education&private=1",
   );
 });
