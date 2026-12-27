@@ -1,6 +1,11 @@
 package engine
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestHouseholdAggregatesAndK3(t *testing.T) {
 	rp := &Rulepack{
@@ -224,6 +229,113 @@ func TestAggregateMissingFieldAttribution(t *testing.T) {
 			}
 			if len(dec.MissingInputs) != 1 || dec.MissingInputs[0] != tt.field {
 				t.Fatalf("expected missing field %q, got %v", tt.field, dec.MissingInputs)
+			}
+		})
+	}
+}
+
+func sumHoursRulepack(when string) *Rulepack {
+	return &Rulepack{
+		SchemaVersion: 1,
+		ID:            "in.example.sum-hours",
+		Version:       "0.1.0",
+		Status:        "draft",
+		Jurisdiction:  "IN",
+		Authority:     "Example Welfare Board",
+		Effective:     EffectiveInterval{From: "2026-01-01"},
+		Inputs:        []InputSpec{{ID: "members", Type: "list<person>"}},
+		Criteria: []Criterion{
+			{ID: "hours", Kind: "require", When: when, Source: "notif", Clause: "1(a)"},
+		},
+	}
+}
+
+func TestSumFractionalMembers(t *testing.T) {
+	tests := []struct {
+		name  string
+		hours []any
+		want  string
+	}{
+		{name: "json number", hours: []any{json.Number("1.5")}, want: "1.5"},
+		{name: "float64", hours: []any{float64(1.5)}, want: "1.5"},
+		{name: "decimal", hours: []any{Decimal{Scaled: 15, Scale: 1}}, want: "1.5"},
+		{name: "whole then fractional", hours: []any{2, json.Number("1.5")}, want: "3.5"},
+		{name: "fractional then whole", hours: []any{json.Number("1.5"), 2}, want: "3.5"},
+		{name: "exact float sum", hours: []any{float64(0.1), float64(0.2)}, want: "0.3"},
+		{name: "whole numbers", hours: []any{2, json.Number("3"), float64(4)}, want: "9"},
+		{name: "positive exponent", hours: []any{json.Number("1.5e1")}, want: "15"},
+		{name: "negative exponent", hours: []any{json.Number("15e-1")}, want: "1.5"},
+		{name: "zero with extreme exponent", hours: []any{json.Number("0e9223372036854775807"), 2}, want: "2"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			members := make([]map[string]any, 0, len(tt.hours))
+			for _, h := range tt.hours {
+				members = append(members, map[string]any{"hours": h})
+			}
+			rp := sumHoursRulepack(`sum(members, "hours") == ` + tt.want)
+			dec, err := Evaluate(rp, Inputs{"members": members}, "2026-06-01", Options{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if dec.Outcome != OutcomeEligible {
+				t.Fatalf("expected sum to equal %s, got outcome %s", tt.want, dec.Outcome)
+			}
+		})
+	}
+}
+
+func TestSumRejectsNonNumericMembers(t *testing.T) {
+	tests := []struct {
+		name  string
+		hours any
+	}{
+		{name: "text", hours: "abc"},
+		{name: "numeric text", hours: "1.5"},
+		{name: "invalid json number", hours: json.Number("abc")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rp := sumHoursRulepack(`sum(members, "hours") >= 0`)
+			_, err := Evaluate(rp, Inputs{
+				"members": []map[string]any{{"hours": tt.hours}},
+			}, "2026-06-01", Options{})
+			if err == nil || !strings.Contains(err.Error(), "must be numeric") {
+				t.Fatalf("expected must be numeric error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestSumRejectsExtremeExponents(t *testing.T) {
+	tests := []struct {
+		name  string
+		hours json.Number
+	}{
+		{name: "min int64", hours: "1e-9223372036854775808"},
+		{name: "max int64", hours: "1e9223372036854775807"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rp := sumHoursRulepack(`sum(members, "hours") >= 0`)
+			// Evaluate in a goroutine so a regression fails here instead of hanging.
+			done := make(chan error, 1)
+			go func() {
+				_, err := Evaluate(rp, Inputs{
+					"members": []map[string]any{{"hours": tt.hours}},
+				}, "2026-06-01", Options{})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil || !strings.Contains(err.Error(), "must be numeric") {
+					t.Fatalf("expected must be numeric error, got %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("evaluation timed out")
 			}
 		})
 	}
