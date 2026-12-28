@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -369,6 +370,7 @@ func WrapWithMiddlewareOptions(
 				status:         http.StatusOK,
 			}
 
+			setSecurityHeaders(recorder)
 			completed := false
 
 			if m != nil {
@@ -545,4 +547,147 @@ func logRoute(r *http.Request) string {
 	default:
 		return "unknown"
 	}
+}
+
+// setSecurityHeaders applies baseline HTTP security headers across all responses
+// (JSON endpoints, /metrics, errors, and CORS preflights).
+func setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+}
+
+const corsExposeHeaders = "Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset"
+
+// canonicalizeCORSOrigin validates and canonicalizes a single http/https origin
+// by lowercasing scheme/host and stripping scheme-default ports (:80, :443).
+func canonicalizeCORSOrigin(raw string) (string, error) {
+	origin := strings.TrimSpace(raw)
+	if origin == "*" {
+		return "", fmt.Errorf("wildcard CORS origin '*' is not allowed")
+	}
+	parsed, err := url.Parse(origin)
+	scheme := ""
+	if parsed != nil {
+		scheme = strings.ToLower(parsed.Scheme)
+	}
+	if err != nil || (scheme != "http" && scheme != "https") ||
+		parsed.Hostname() == "" || parsed.User != nil ||
+		parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("invalid CORS origin %q: expected scheme://host[:port]", origin)
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := parsed.Port()
+	if port != "" && !((scheme == "http" && port == "80") || (scheme == "https" && port == "443")) {
+		host = host + ":" + port
+	}
+	return scheme + "://" + host, nil
+}
+
+// ParseCORSAllowedOrigins parses a comma-separated list of explicit http/https
+// origins from CORS_ALLOWED_ORIGINS. Wildcard "*" is always rejected.
+func ParseCORSAllowedOrigins(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	origins := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		origin := strings.TrimSpace(part)
+		if origin == "" {
+			continue
+		}
+		normalized, err := canonicalizeCORSOrigin(origin)
+		if err != nil {
+			return nil, err
+		}
+		if _, exists := seen[normalized]; !exists {
+			seen[normalized] = struct{}{}
+			origins = append(origins, normalized)
+		}
+	}
+	return origins, nil
+}
+
+func buildCORSAllowlist(allowedOrigins []string) map[string]struct{} {
+	allow := make(map[string]struct{}, len(allowedOrigins))
+	for _, o := range allowedOrigins {
+		o = strings.TrimSpace(o)
+		if o == "" || o == "*" {
+			continue
+		}
+		if normalized, err := canonicalizeCORSOrigin(o); err == nil {
+			allow[normalized] = struct{}{}
+		}
+	}
+	return allow
+}
+
+// WithCORSHeaders applies baseline security headers and strict allowlisted CORS
+// response headers (including Access-Control-Expose-Headers for rate-limit
+// metadata). Keep this outermost so middleware-generated 429 and recovered 500
+// responses retain CORS and security headers for allowed browser callers.
+func WithCORSHeaders(next http.Handler, allowedOrigins []string) http.Handler {
+	allow := buildCORSAllowlist(allowedOrigins)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setSecurityHeaders(w)
+		if len(allow) == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Add("Vary", "Origin")
+		if _, ok := allow[origin]; ok {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Expose-Headers", corsExposeHeaders)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// WithCORSPreflight handles CORS OPTIONS preflight requests against the strict
+// origin allowlist. Wrap this inside WrapWithMiddlewareOptions so preflights
+// remain rate-limited, counted in metrics, and logged.
+func WithCORSPreflight(next http.Handler, allowedOrigins []string) http.Handler {
+	allow := buildCORSAllowlist(allowedOrigins)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(allow) == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		isPreflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
+		if !isPreflight {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if _, ok := allow[origin]; !ok {
+			writeError(w, http.StatusForbidden, "cors_origin_denied", "origin not allowed")
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Max-Age", "600")
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+// WithCORS enforces an opt-in strict origin allowlist (headers + preflight).
+// When allowedOrigins is empty, no Access-Control-Allow-Origin header is
+// emitted. Wildcard "*" is never accepted or emitted.
+func WithCORS(next http.Handler, allowedOrigins []string) http.Handler {
+	return WithCORSHeaders(WithCORSPreflight(next, allowedOrigins), allowedOrigins)
 }
