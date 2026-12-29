@@ -62,7 +62,7 @@ func runWithContext(
 	jsonOut := fs.Bool("json", false, "Emit JSON report instead of text")
 	failOnAlerts := fs.Bool("fail-on-alerts", false, "Exit non-zero when stale or changed programs are flagged")
 	failOnAlert := fs.Bool("fail-on-alert", false, "Alias of --fail-on-alerts (CI watchtower mode)")
-	statePath := fs.String("state", "", "JSON state file of baseline digests for diff alerts (URL/rulepack mode)")
+	statePath := fs.String("state", "", "JSON state file of baseline digests and validators for diff alerts")
 	workers := fs.Int("workers", 4, "Bounded concurrent workers for source checks")
 	perHostDelay := fs.Duration("per-host-delay", 250*time.Millisecond, "Minimum spacing between requests to the same host")
 
@@ -100,6 +100,23 @@ func runWithContext(
 		fetcher = monitor.NewFetcher(hosts)
 	}
 
+	var state *monitor.WatchState
+	trimmedStatePath := strings.TrimSpace(*statePath)
+	if *live && trimmedStatePath != "" {
+		state, err = monitor.LoadWatchState(trimmedStatePath)
+		if err != nil {
+			fmt.Fprintf(stderr, "load watch state: %v\n", err)
+			return 1
+		}
+		if seeder, ok := fetcher.(interface {
+			SeedValidators(string, string, string, string)
+		}); ok {
+			for u, entry := range state.Entries {
+				seeder.SeedValidators(u, entry.ETag, entry.LastModified, entry.Digest)
+			}
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(baseCtx, 2*time.Minute)
 	defer cancel()
 
@@ -124,14 +141,25 @@ func runWithContext(
 		return 1
 	}
 
+	var baselineDigests map[string]string
+	if state != nil && len(state.Entries) > 0 {
+		baselineDigests = make(map[string]string, len(state.Entries))
+		for u, entry := range state.Entries {
+			if d := strings.TrimSpace(entry.Digest); d != "" {
+				baselineDigests[u] = d
+			}
+		}
+	}
+
 	report := monitor.CheckLiveProgramsWithOptions(
 		ctx,
 		programs,
 		now,
 		fetcher,
 		monitor.LiveProgramCheckOptions{
-			Workers:      *workers,
-			PerHostDelay: *perHostDelay,
+			Workers:         *workers,
+			PerHostDelay:    *perHostDelay,
+			BaselineDigests: baselineDigests,
 		},
 	)
 	report.ExitReason = resolveExitReason(ctx.Err(), report.Errors > 0, report.FlaggedCount > 0)
@@ -146,6 +174,39 @@ func runWithContext(
 	} else {
 		if err := writeTextReport(stdout, stderr, report); err != nil {
 			fmt.Fprintf(stderr, "write report: %v\n", err)
+			return 1
+		}
+	}
+
+	if state != nil {
+		checkedAt := time.Now().UTC().Format(time.RFC3339)
+		vf, hasValidators := fetcher.(interface {
+			Validators(string) (string, string, bool)
+		})
+		for _, f := range report.Findings {
+			for _, sa := range f.SourceAlerts {
+				if sa.CurrentDigest == "" {
+					continue
+				}
+				prev := state.Entries[sa.URL]
+				entry := monitor.WatchEntry{
+					Digest:       sa.CurrentDigest,
+					ETag:         prev.ETag,
+					LastModified: prev.LastModified,
+					ReviewDue:    prev.ReviewDue,
+					CheckedAt:    checkedAt,
+				}
+				if hasValidators {
+					entry.ETag, entry.LastModified, _ = vf.Validators(sa.URL)
+				}
+				if f.ReviewAlert != nil && f.ReviewAlert.ReviewBy != "" {
+					entry.ReviewDue = f.ReviewAlert.ReviewBy
+				}
+				state.Entries[sa.URL] = entry
+			}
+		}
+		if err := state.Save(trimmedStatePath); err != nil {
+			fmt.Fprintf(stderr, "save watch state: %v\n", err)
 			return 1
 		}
 	}
