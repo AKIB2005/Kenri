@@ -278,9 +278,11 @@ paths:
         422 unknown_scheme or unknown_version), validates explicit consent and
         request fields, then forwards packet rendering to the internal packet
         worker service and returns the rendered packet envelope. Returns 503
-        (`catalog_unavailable` or `packet_service_unavailable`) when the catalog
-        or packet worker is unavailable. Redirects from the worker are not
-        followed.
+        when the catalog is unavailable (`catalog_unavailable`) or the packet
+        worker is not configured or its request cannot be constructed
+        (`packet_service_unavailable`). Returns 502 (`packet_worker_error`) when
+        a configured worker is unreachable or fails, and 504 (`packet_timeout`)
+        on timeout. Redirects from the worker are not followed.
       requestBody:
         required: true
         content:
