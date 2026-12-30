@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -290,6 +291,40 @@ func TestMinMaxNormalizeMixedOperands(t *testing.T) {
 			}
 			if !strings.Contains(strings.ToLower(err.Error()), tc.wantSub) {
 				t.Fatalf("%q: error %q does not contain %q", tc.expr, err.Error(), tc.wantSub)
+			}
+		})
+	}
+
+	missingCases := []struct {
+		name     string
+		expr     string
+		wantDeps []string
+	}{
+		{"min missing left operand", "min(missing_a, 5)", []string{"missing_a"}},
+		{"max missing right operand", "max(5, missing_a)", []string{"missing_a"}},
+		{"min missing both operands", "min(missing_b, missing_a)", []string{"missing_a", "missing_b"}},
+		{"min money with missing operand propagates unknown", "min(m_usd, missing_a)", []string{"missing_a"}},
+		{"max missing operand with money propagates unknown", "max(missing_a, m_usd)", []string{"missing_a"}},
+		{"min missing operand propagates through arithmetic", "min(missing_a, 5) + 1", []string{"missing_a"}},
+		{"max missing operand propagates through comparison", "max(missing_a, 5) >= 3", []string{"missing_a"}},
+	}
+	for _, tc := range missingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := parseExpr(tc.expr)
+			if err != nil {
+				t.Fatalf("%q: parse error: %v", tc.expr, err)
+			}
+			ctx := &evalCtx{env: env}
+			got, err := ctx.eval(n)
+			if err != nil {
+				t.Fatalf("%q: unexpected error: %v", tc.expr, err)
+			}
+			if got.known {
+				t.Fatalf("%q: expected unknown result, got known %#v", tc.expr, got.val)
+			}
+			gotDeps := sortedKeys(got.deps)
+			if !reflect.DeepEqual(gotDeps, tc.wantDeps) {
+				t.Fatalf("%q: missing deps = %#v, want %#v", tc.expr, gotDeps, tc.wantDeps)
 			}
 		})
 	}
